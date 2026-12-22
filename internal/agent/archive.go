@@ -20,7 +20,7 @@ const archivePrompt = `You are a diary writer. Produce a brief summary (1-3 sent
 // already empty.
 func (a *Agent) NewSession(ctx context.Context, chatID string) bool {
 	s := a.Sessions.Get(chatID)
-	if len(s.History) == 0 {
+	if len(s.SnapshotHistory()) == 0 {
 		return false
 	}
 
@@ -31,28 +31,33 @@ func (a *Agent) NewSession(ctx context.Context, chatID string) bool {
 }
 
 // rotateSession snapshots the session history, archives it in the background,
-// and resets the session for reuse. The caller must ensure s.History is
-// non-empty before calling.
+// and resets the session for reuse.
 //
 // For background sessions (scheduled tasks, self-reflection), the history is
 // preserved on disk for reference but the session is evicted from memory.
 // For regular sessions, the history is cleared so a new conversation can begin.
 func (a *Agent) rotateSession(ctx context.Context, s *session.Session) {
-	snapshot := s.History
+	background, noArchive := s.Flags()
+	var snapshot []llm.Item
 
-	if s.Background {
+	if background {
+		snapshot = s.SnapshotHistory()
 		// Keep history on disk for reference, but remove from memory.
 		a.Sessions.Save(s)
 		a.Sessions.Evict(s.ChatID)
 	} else {
-		s.History = nil
+		snapshot = s.TakeHistory()
 		a.Sessions.Save(s)
 	}
 
+	if len(snapshot) == 0 {
+		return
+	}
+
 	slog.Info("session rotated", "agent", a.Id, "chat_id", s.ChatID,
-		"archived_messages", len(snapshot), "background", s.Background,
-		"no_archive", s.NoArchive)
-	if !s.NoArchive {
+		"archived_messages", len(snapshot), "background", background,
+		"no_archive", noArchive)
+	if !noArchive {
 		go a.archiveHistory(context.WithoutCancel(ctx), snapshot)
 	}
 }
@@ -139,8 +144,9 @@ func (a *Agent) StartAutoArchive(ctx context.Context) {
 // configured threshold, archives them and clears their history.
 func (a *Agent) archiveIdleSessions(ctx context.Context) {
 	for _, s := range a.Sessions.Stale(a.SessionIdleTimeout) {
+		lastUpdated := s.LastUpdated()
 		slog.Info("auto-archiving idle session", "agent", a.Id, "chat_id", s.ChatID,
-			"last_activity", s.UpdatedAt, "idle_for", time.Since(s.UpdatedAt).Round(time.Second))
+			"last_activity", lastUpdated, "idle_for", time.Since(lastUpdated).Round(time.Second))
 		a.rotateSession(ctx, s)
 	}
 }

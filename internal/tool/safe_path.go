@@ -121,6 +121,8 @@ func resolvePrefix(dataDir, agentID, path string) (absBase string, prefix string
 //   - Only known @-prefixes are accepted (agent, memory, skills, workspace).
 //   - @agent maps to agents/<agentID>/, scoped to the current agent only.
 //   - No directory traversal: the resolved path must stay within the target subdirectory.
+//   - No symlink escape: existing path components (or the deepest existing ancestor)
+//     must resolve within the real base directory.
 //   - Non-@ (raw) paths are rejected.
 //
 // Returns the resolved absolute path and the matched prefix name.
@@ -134,8 +136,46 @@ func resolveAndValidate(dataDir, agentID, path string) (resolved string, prefix 
 
 	// Ensure the cleaned target still falls under absBase.
 	if !strings.HasPrefix(target, absBase+string(filepath.Separator)) && target != absBase {
-		return "", "", fmt.Errorf("path traversal detected: %s escapes %s", path, path)
+		return "", "", fmt.Errorf("path traversal detected: %s escapes @%s", path, pfx)
+	}
+
+	if err := checkNoSymlinkEscape(absBase, target); err != nil {
+		return "", "", fmt.Errorf("symlink escape detected for %s: %w", path, err)
 	}
 
 	return target, pfx, nil
+}
+
+// checkNoSymlinkEscape verifies that target (or its deepest existing ancestor
+// when target does not yet exist) resolves inside real baseDir.
+func checkNoSymlinkEscape(absBase, target string) error {
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		// Base directory doesn't exist yet; lexical containment was already checked.
+		return nil
+	}
+
+	// Walk up until we find an existing path component.
+	candidate := target
+	var suffix []string
+	for {
+		realCandidate, err := filepath.EvalSymlinks(candidate)
+		if err == nil {
+			if len(suffix) > 0 {
+				parts := append([]string{realCandidate}, suffix...)
+				realCandidate = filepath.Join(parts...)
+			}
+			if !strings.HasPrefix(realCandidate, realBase+string(filepath.Separator)) && realCandidate != realBase {
+				return fmt.Errorf("resolved path escapes base directory")
+			}
+			return nil
+		}
+
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return nil
+		}
+		suffix = append([]string{filepath.Base(candidate)}, suffix...)
+		candidate = parent
+	}
 }

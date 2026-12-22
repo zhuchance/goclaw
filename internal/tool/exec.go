@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -73,7 +74,25 @@ func (t *ExecTool) Execute(ctx context.Context, params json.RawMessage) (string,
 
 	workDir := t.workDir
 	if p.Workdir != "" {
-		workDir = p.Workdir
+		absBase, err := filepath.Abs(t.workDir)
+		if err != nil {
+			return "", fmt.Errorf("resolve workspace dir: %w", err)
+		}
+		candidate := p.Workdir
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(absBase, candidate)
+		}
+		absCandidate, err := filepath.Abs(candidate)
+		if err != nil {
+			return "", fmt.Errorf("resolve workdir: %w", err)
+		}
+		if !strings.HasPrefix(absCandidate, absBase+string(filepath.Separator)) && absCandidate != absBase {
+			return "", fmt.Errorf("workdir %q escapes workspace directory", p.Workdir)
+		}
+		if err := checkNoSymlinkEscape(absBase, absCandidate); err != nil {
+			return "", fmt.Errorf("workdir %q escapes workspace directory: %w", p.Workdir, err)
+		}
+		workDir = absCandidate
 	}
 	cmd.Dir = workDir
 

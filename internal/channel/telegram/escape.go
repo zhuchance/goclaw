@@ -158,8 +158,6 @@ func escapeMarkdownV2(s string) string {
 	return out.String()
 }
 
-const specialChars = "_*[]()~`>#+-=|{}.!"
-
 func shouldEscape(r rune) bool {
 	// it's more efficient to use a switch here than strings.ContainsRune for every character
 	switch r {
@@ -292,9 +290,23 @@ func writeLink(out *strings.Builder, runes []rune) {
 	writeEscapedRunes(out, runes[1:closeBracket])
 	out.WriteRune(']')
 
-	// Write (url) — the URL portion. We write it verbatim; Telegram is
-	// lenient about URL contents as long as parens/backslashes are escaped.
-	appendRunes(out, runes[closeBracket+1:])
+	// Write (url) — escape ')' and '\' inside the URL per MarkdownV2 rules.
+	out.WriteRune('(')
+	urlRunes := runes[closeBracket+2 : len(runes)-1]
+	for i := 0; i < len(urlRunes); i++ {
+		r := urlRunes[i]
+		if r == '\\' && i+1 < len(urlRunes) && (urlRunes[i+1] == ')' || urlRunes[i+1] == '\\') {
+			out.WriteRune('\\')
+			out.WriteRune(urlRunes[i+1])
+			i++
+			continue
+		}
+		if r == ')' || r == '\\' {
+			out.WriteRune('\\')
+		}
+		out.WriteRune(r)
+	}
+	out.WriteRune(')')
 }
 
 // matchPaired searches for a closing delimiter starting from position start.
@@ -361,13 +373,6 @@ func escapeCodeContent(out *strings.Builder, runes []rune) {
 		if r == '`' || r == '\\' {
 			out.WriteRune('\\')
 		}
-		out.WriteRune(r)
-	}
-}
-
-// appendRunes writes a slice of runes to the builder without modification.
-func appendRunes(out *strings.Builder, runes []rune) {
-	for _, r := range runes {
 		out.WriteRune(r)
 	}
 }

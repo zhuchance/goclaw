@@ -73,7 +73,7 @@ func (t *SendMessageTool) Execute(ctx context.Context, params json.RawMessage) (
 	}
 
 	msg := &channel.OutgoingMessage{
-		ChannelID:      "telegram",
+		ChannelID:      t.sender.ID(),
 		GroupID:        p.ChatID,
 		Text:           p.Text,
 		ParseMode:      p.ParseMode,

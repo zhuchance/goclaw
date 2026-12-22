@@ -56,12 +56,16 @@ func (m *MemStore) Evict(chatID string) {
 // updated within the given threshold duration.
 func (m *MemStore) Stale(threshold time.Duration) []*Session {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	candidates := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		candidates = append(candidates, s)
+	}
+	m.mu.Unlock()
 
 	cutoff := time.Now().Add(-threshold)
 	var stale []*Session
-	for _, s := range m.sessions {
-		if len(s.History) > 0 && s.UpdatedAt.Before(cutoff) {
+	for _, s := range candidates {
+		if s.IsStale(cutoff) {
 			stale = append(stale, s)
 		}
 	}

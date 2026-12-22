@@ -31,9 +31,15 @@ type AgentFiles struct {
 func (b *Builder) BuildSystemPrompt(agentFiles AgentFiles, skills []*skill.Skill, msg *channel.IncomingMessage) string {
 	parts := make([]string, 0)
 
-	parts = append(parts, b.loadAgentCoreFiles(agentFiles))
-	parts = append(parts, b.loadSkillsSummary(skills))
-	parts = append(parts, b.loadLongTermMemory())
+	if core := b.loadAgentCoreFiles(agentFiles); core != "" {
+		parts = append(parts, core)
+	}
+	if skillsSummary := b.loadSkillsSummary(skills); skillsSummary != "" {
+		parts = append(parts, skillsSummary)
+	}
+	if mem := b.loadLongTermMemory(); mem != "" {
+		parts = append(parts, mem)
+	}
 	if msg.ChannelPrompt != "" {
 		parts = append(parts, msg.ChannelPrompt)
 	}

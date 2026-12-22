@@ -5,15 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"cyclaw/internal/memory"
 )
-
-// DiaryReader defines the interface for reading diary entries.
-type DiaryReader interface {
-	ReadDiary(t time.Time) (string, error)
-}
 
 type ReadDiaryTool struct {
 	mem *memory.Manager

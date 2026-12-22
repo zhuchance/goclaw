@@ -40,8 +40,7 @@ func (a *Agent) HandleSubTask(ctx context.Context, task string, instructions str
 
 	// Create a persisted session for the sub-task
 	sess := a.GetSession(chatID)
-	sess.Background = true
-	sess.NoArchive = true
+	sess.SetFlags(true, true)
 	defer func() { a.Sessions.Save(sess) }()
 
 	// Build system prompt

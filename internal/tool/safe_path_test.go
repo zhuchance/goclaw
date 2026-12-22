@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -95,5 +96,28 @@ func TestWithAgentID_And_AgentIDFrom(t *testing.T) {
 	got := AgentIDFrom(ctx)
 	if got != "test-agent" {
 		t.Errorf("AgentIDFrom = %q, want %q", got, "test-agent")
+	}
+}
+
+func TestResolveAndValidate_SymlinkEscape(t *testing.T) {
+	dataDir := t.TempDir()
+	outsideDir := t.TempDir()
+	wsDir := filepath.Join(dataDir, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(wsDir, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := resolveAndValidate(dataDir, "main", "@workspace/linkdir/secret.txt"); err == nil {
+		t.Fatal("expected symlink escape error for existing file")
+	}
+	if _, _, err := resolveAndValidate(dataDir, "main", "@workspace/linkdir/newfile.txt"); err == nil {
+		t.Fatal("expected symlink escape error for non-existent file under symlinked dir")
 	}
 }

@@ -22,6 +22,7 @@ var prefixDirs = map[string]string{
 	"agent":  "agents",
 	"memory": "memory",
 	"skill":  "skills",
+	"skills": "skills",
 }
 
 // Resolve converts an @-path reference to an absolute file path.

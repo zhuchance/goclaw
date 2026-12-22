@@ -172,3 +172,9 @@ func TestLoadAll_NonexistentDir(t *testing.T) {
 		t.Errorf("LoadAll() should return nil for nonexistent dir, got %v", skills)
 	}
 }
+
+func TestParseFrontmatter_BareDelimiterNoPanic(t *testing.T) {
+	if _, _, err := parseFrontmatter("---"); err == nil {
+		t.Fatal("expected error for bare frontmatter delimiter")
+	}
+}

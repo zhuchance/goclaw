@@ -48,23 +48,33 @@ func (fs *FileStore) Get(chatID string) *Session {
 	return s
 }
 
+// sanitizeChatID converts a chat ID into a safe filename component so it
+// cannot traverse outside the sessions directory.
+func sanitizeChatID(chatID string) string {
+	base := filepath.Base(chatID)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return "unknown"
+	}
+	return strings.ReplaceAll(base, "..", "_")
+}
+
 // Save persists the session to disk as a JSON file.
 // Background sessions are written to a separate "background" subdirectory so
 // they are never scanned during startup.
 func (fs *FileStore) Save(s *Session) {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-
-	fs.sessions[s.ChatID] = s
-
-	data, err := json.MarshalIndent(s, "", "  ")
+	chatID, background, data, err := s.marshalSnapshot()
 	if err != nil {
-		slog.Error("failed to marshal session", "chat_id", s.ChatID, "error", err)
+		slog.Error("failed to marshal session", "chat_id", chatID, "error", err)
 		return
 	}
 
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	fs.sessions[chatID] = s
+
 	dir := fs.dir
-	if s.Background {
+	if background {
 		dir = filepath.Join(fs.dir, "background")
 	}
 
@@ -73,13 +83,14 @@ func (fs *FileStore) Save(s *Session) {
 		return
 	}
 
-	path := filepath.Join(dir, s.ChatID+".json")
+	filename := sanitizeChatID(chatID) + ".json"
+	path := filepath.Join(dir, filename)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		slog.Error("failed to persist session", "path", path, "error", err)
 		return
 	}
 
-	slog.Debug("session persisted", "chat_id", s.ChatID, "path", path)
+	slog.Debug("session persisted", "chat_id", chatID, "path", path)
 }
 
 // Delete removes the session from memory and deletes the backing file.
@@ -89,7 +100,8 @@ func (fs *FileStore) Delete(chatID string) {
 
 	delete(fs.sessions, chatID)
 
-	path := filepath.Join(fs.dir, chatID+".json")
+	filename := sanitizeChatID(chatID) + ".json"
+	path := filepath.Join(fs.dir, filename)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		slog.Warn("failed to remove session file", "path", path, "error", err)
 	}
@@ -110,12 +122,16 @@ func (fs *FileStore) Evict(chatID string) {
 // updated within the given threshold duration.
 func (fs *FileStore) Stale(threshold time.Duration) []*Session {
 	fs.mu.Lock()
-	defer fs.mu.Unlock()
+	candidates := make([]*Session, 0, len(fs.sessions))
+	for _, s := range fs.sessions {
+		candidates = append(candidates, s)
+	}
+	fs.mu.Unlock()
 
 	cutoff := time.Now().Add(-threshold)
 	var stale []*Session
-	for _, s := range fs.sessions {
-		if len(s.History) > 0 && s.UpdatedAt.Before(cutoff) {
+	for _, s := range candidates {
+		if s.IsStale(cutoff) {
 			stale = append(stale, s)
 		}
 	}

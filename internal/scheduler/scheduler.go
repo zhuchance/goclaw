@@ -89,7 +89,8 @@ func (s *Scheduler) Stop() {
 }
 
 // registerTask registers a task and its execution function in the cron scheduler.
-// It is used by both Add and load to avoid duplicated registration logic.
+// If a task with the same ID already exists, its previous cron entry is removed
+// so duplicate jobs do not keep firing.
 func (s *Scheduler) registerTask(task *Task, exec func()) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,6 +98,10 @@ func (s *Scheduler) registerTask(task *Task, exec func()) error {
 	entryID, err := s.cron.AddFunc(task.Schedule, exec)
 	if err != nil {
 		return err
+	}
+
+	if oldID, exists := s.entryIDs[task.ID]; exists {
+		s.cron.Remove(oldID)
 	}
 
 	s.tasks[task.ID] = task
@@ -127,14 +132,19 @@ func (s *Scheduler) Add(task *Task) error {
 		return fmt.Errorf("add cron entry: %w", err)
 	}
 
+	s.mu.Lock()
+	total := len(s.tasks)
+	err := s.persist()
+	s.mu.Unlock()
+
 	slog.Info("scheduled task added",
 		"id", task.ID,
 		"schedule", task.Schedule,
 		"action", task.Action,
-		"total_tasks", len(s.tasks),
+		"total_tasks", total,
 	)
 
-	return s.persist()
+	return err
 }
 
 // AddSystem registers a system task with a custom callback function.
@@ -220,8 +230,9 @@ func (s *Scheduler) checkMissed() {
 
 	// Collect tasks that were missed so we can release the lock before executing.
 	type missedTask struct {
-		task *Task
-		fn   func()
+		id      string
+		lastRun time.Time
+		fn      func()
 	}
 	var missed []missedTask
 
@@ -238,18 +249,19 @@ func (s *Scheduler) checkMissed() {
 
 		nextAfterLastRun := sched.Next(*task.LastRun)
 		if nextAfterLastRun.Before(now) {
+			lastRunCopy := *task.LastRun
 			if task.system {
 				// System tasks use custom callbacks registered via AddSystem.
 				// We retrieve the cron entry's wrapped job to invoke it.
 				if entryID, ok := s.entryIDs[task.ID]; ok {
 					entry := s.cron.Entry(entryID)
 					if entry.WrappedJob != nil {
-						missed = append(missed, missedTask{task: task, fn: func() { entry.WrappedJob.Run() }})
+						missed = append(missed, missedTask{id: task.ID, lastRun: lastRunCopy, fn: func() { entry.WrappedJob.Run() }})
 					}
 				}
 			} else {
 				t := task // capture for closure
-				missed = append(missed, missedTask{task: task, fn: func() {
+				missed = append(missed, missedTask{id: t.ID, lastRun: lastRunCopy, fn: func() {
 					if err := s.action(context.Background(), t); err != nil {
 						slog.Error("missed task execution failed", "id", t.ID, "error", err)
 						return
@@ -261,12 +273,14 @@ func (s *Scheduler) checkMissed() {
 	}
 
 	// Execute missed tasks outside the lock.
-	go func() {
-		for _, m := range missed {
-			slog.Info("executing missed scheduled task", "id", m.task.ID, "last_run", m.task.LastRun)
-			m.fn()
-		}
-	}()
+	if len(missed) > 0 {
+		go func() {
+			for _, m := range missed {
+				slog.Info("executing missed scheduled task", "id", m.id, "last_run", m.lastRun)
+				m.fn()
+			}
+		}()
+	}
 }
 
 // markRun records the current time as the last run time for a task and persists.
