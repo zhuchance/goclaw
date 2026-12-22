@@ -69,7 +69,7 @@ func NewMessage(role Role, content string) Item {
 }
 
 // NewFunctionCall creates a function-call Item.
-func NewFunctionCall(content string, call ItemFunctionCall) Item {
+func NewFunctionCall(_ string, call ItemFunctionCall) Item {
 	return Item{
 		Type:         ItemTypeFunctionCall,
 		FunctionCall: &call,

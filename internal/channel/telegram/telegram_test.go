@@ -209,6 +209,11 @@ func TestEscapeMarkdownV2(t *testing.T) {
 			input:  "Use _italic_ and *bold* together.",
 			output: "Use _italic_ and *bold* together\\.",
 		},
+		{
+			name:   "link with parenthesis in URL",
+			input:  `[Wiki](https://example.com/a(b)c\d)`,
+			output: `[Wiki](https://example.com/a(b\)c\\d)`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -218,5 +223,19 @@ func TestEscapeMarkdownV2(t *testing.T) {
 				t.Errorf("escapeMarkdownV2(%q)\n got  %q\n want %q", tt.input, escaped, tt.output)
 			}
 		})
+	}
+}
+
+func TestSplitMessage_LongSingleLine(t *testing.T) {
+	text := strings.Repeat("你", maxMessageLength+10)
+	chunks := splitMessage(text)
+	if len(chunks) != 2 {
+		t.Fatalf("len(chunks) = %d, want 2", len(chunks))
+	}
+	if len([]rune(chunks[0])) != maxMessageLength || len([]rune(chunks[1])) != 10 {
+		t.Fatalf("unexpected chunk rune counts: %d, %d", len([]rune(chunks[0])), len([]rune(chunks[1])))
+	}
+	if strings.Join(chunks, "") != text {
+		t.Fatal("reconstructed text does not match original")
 	}
 }

@@ -74,7 +74,8 @@ func getCancelableContext() (context.Context, context.CancelFunc) {
 func run(cfg *config.Config) error {
 	slog.Debug("config loaded", "dataDir", cfg.DataDir)
 
-	ctx, _ := getCancelableContext()
+	ctx, cancel := getCancelableContext()
+	defer cancel()
 
 	if err := extractEmbeddedFiles(cfg.DataDir); err != nil {
 		return err
@@ -105,9 +106,14 @@ func run(cfg *config.Config) error {
 	// are recorded in the target chat's normal session history.
 	tools.Register(tool.NewSendMessageTool(tg, router))
 
-	sched, err := newScheduler(cfg, router, tools, diary)
-	if err != nil {
-		return err
+	var sched *scheduler.Scheduler
+	if cfg.Features.Scheduler.Enabled {
+		sched, err = newScheduler(ctx, cfg, router, tools, diary)
+		if err != nil {
+			return err
+		}
+	} else {
+		slog.Info("scheduler disabled by configuration")
 	}
 
 	// Create and register agents
@@ -124,11 +130,13 @@ func run(cfg *config.Config) error {
 	}
 	tools.Register(tool.NewSubTaskTool(&subTaskAdapter{router: router}, tools, agentNames))
 
-	// Start scheduler
-	if err := sched.Start(); err != nil {
-		return fmt.Errorf("start scheduler: %w", err)
+	// Start scheduler if enabled
+	if sched != nil {
+		if err := sched.Start(); err != nil {
+			return fmt.Errorf("start scheduler: %w", err)
+		}
+		defer sched.Stop()
 	}
-	defer sched.Stop()
 
 	slog.Info("cyclaw starting")
 	tg.Start(ctx)
@@ -195,9 +203,9 @@ func newTelegramChannel(cfg *config.Config, router *agent.Router) (*telegram.Tel
 	return telegram.New(cfg.Telegram, router)
 }
 
-func newScheduler(cfg *config.Config, router *agent.Router, tools *tool.Registry, mem *memory.Manager) (*scheduler.Scheduler, error) {
+func newScheduler(ctx context.Context, cfg *config.Config, router *agent.Router, tools *tool.Registry, mem *memory.Manager) (*scheduler.Scheduler, error) {
 	persistFile := cfg.ResolvePath("scheduler.json")
-	sched := scheduler.New(persistFile, func(ctx context.Context, task *scheduler.Task) error {
+	sched := scheduler.New(persistFile, func(taskCtx context.Context, task *scheduler.Task) error {
 		// When a cron job fires, route it as an internal message to the agent
 		msg := &channel.IncomingMessage{
 			ChannelID:  "scheduler",
@@ -205,7 +213,7 @@ func newScheduler(cfg *config.Config, router *agent.Router, tools *tool.Registry
 			Text:       fmt.Sprintf("[Scheduled Task: %s] %s", task.ID, task.Action),
 			Background: true,
 		}
-		_, err := router.Route(ctx, msg, nil)
+		_, err := router.Route(taskCtx, msg, nil)
 		return err
 	})
 
@@ -214,22 +222,25 @@ func newScheduler(cfg *config.Config, router *agent.Router, tools *tool.Registry
 	tools.Register(tool.NewCronTool(sched))
 
 	// Register system daily self-reflection task
-	registerSelfReflection(sched, mem, router)
+	registerSelfReflection(ctx, sched, mem, router)
 
 	return sched, nil
 }
 
 // registerSelfReflection adds the system daily self-reflection cron job.
-// It runs at midnight every day, reviewing recent diary entries and considering
-// updates to long-term memory (MEMORY.md) and soul (SOUL.md).
-func registerSelfReflection(sched *scheduler.Scheduler, mem *memory.Manager, router *agent.Router) {
+// It runs at 2:00 AM every day (per prompt.SelfReflectionSchedule), reviewing
+// recent diary entries and considering updates to long-term memory (MEMORY.md)
+// and soul (SOUL.md).
+func registerSelfReflection(ctx context.Context, sched *scheduler.Scheduler, mem *memory.Manager, router *agent.Router) {
 	task := &scheduler.Task{
 		ID:       prompt.SelfReflectionTaskID(),
 		Schedule: prompt.SelfReflectionSchedule(),
 	}
 
 	if err := sched.AddSystem(task, func() {
-		agent.RunSelfReflection(context.Background(), mem, router)
+		if err := agent.RunSelfReflection(ctx, mem, router); err != nil {
+			slog.Error("daily self-reflection failed", "error", err)
+		}
 	}); err != nil {
 		slog.Error("failed to register self-reflection task", "error", err)
 	}

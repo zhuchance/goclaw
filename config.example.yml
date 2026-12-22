@@ -10,10 +10,10 @@ maxToolRounds: 20
 # older messages are summarized to compress the context.
 compressionRatio: 0.8
 
-# Auto-archive sessions after this idle duration (default: 30m).
+# Auto-archive sessions after this idle duration (default: 1h).
 # When a session has no interaction for this long, it is automatically
 # archived (summarized to diary) and cleared. Set to "0" to disable.
-sessionIdleTimeout: 30m
+sessionIdleTimeout: 1h
 
 llm:
   provider: openai
@@ -32,8 +32,9 @@ telegram:
   # Optional: send tool calls to a separate chat
   # verboseChat: -1001234567890
 
-scheduler:
-  enabled: true
+features:
+  scheduler:
+    enabled: true
 
 agents:
   - id: "main"

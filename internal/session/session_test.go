@@ -43,6 +43,39 @@ func TestSession_AppendHistory_UpdatesTimestamp(t *testing.T) {
 	}
 }
 
+func TestSession_AppendHistory_DoesNotOrphanToolOutput(t *testing.T) {
+	s := &Session{}
+	for i := 0; i < 48; i++ {
+		s.AppendHistory(llm.NewMessage(llm.RoleUser, "msg"))
+	}
+	s.AppendHistory(llm.NewFunctionCall("", llm.ItemFunctionCall{CallID: "c1", Name: "f", Arguments: "{}"}))
+	s.AppendHistory(llm.NewFunctionCallOutput("c1", "ok"))
+	s.AppendHistory(llm.NewMessage(llm.RoleAssistant, "done"))
+
+	// Trigger trim where index len-50 would land on the function_call_output
+	s.AppendHistory(llm.NewMessage(llm.RoleUser, "next"))
+	s.AppendHistory(llm.NewMessage(llm.RoleAssistant, "reply"))
+
+	if len(s.History) == 0 {
+		t.Fatal("expected non-empty history")
+	}
+	if s.History[0].Type == llm.ItemTypeFunctionCallOutput {
+		t.Fatalf("leading item should not be orphaned function_call_output")
+	}
+}
+
+func TestSanitizeChatID(t *testing.T) {
+	if got := sanitizeChatID("../../etc/passwd"); got != "passwd" {
+		t.Errorf("sanitizeChatID traversal = %q, want passwd", got)
+	}
+	if got := sanitizeChatID(".."); got != "unknown" {
+		t.Errorf("sanitizeChatID .. = %q, want unknown", got)
+	}
+	if got := sanitizeChatID("12345"); got != "12345" {
+		t.Errorf("sanitizeChatID 12345 = %q, want 12345", got)
+	}
+}
+
 func TestFileStore_GetCreatesSession(t *testing.T) {
 	dir := t.TempDir()
 	store := NewFileStore(dir)

@@ -155,36 +155,51 @@ func (o *OpenAI) toolDefsToResponsesTools(defs []FunctionDef) []responseTool {
 	return tools
 }
 
-// outputItemToItem converts a single Responses API outputItem into an Item.
+// outputItemsToItems converts Responses API output items into Items.
 func outputItemsToItems(outputItems []outputItem) []Item {
 	items := make([]Item, 0, len(outputItems))
 	for _, item := range outputItems {
-		switch item["type"] {
+		if item == nil {
+			continue
+		}
+		itemType, _ := item["type"].(string)
+		switch itemType {
 		case "message":
 			var parts []string
-			for _, c := range item["content"].([]any) {
-				cMap := c.(map[string]any)
-				if cMap["type"] == "output_text" && cMap["text"] != "" {
-					parts = append(parts, cMap["text"].(string))
+			if rawContent, ok := item["content"].([]any); ok {
+				for _, c := range rawContent {
+					cMap, ok := c.(map[string]any)
+					if !ok {
+						continue
+					}
+					if cMap["type"] == "output_text" {
+						if text, ok := cMap["text"].(string); ok && text != "" {
+							parts = append(parts, text)
+						}
+					}
 				}
 			}
-			items = append(items, NewMessage(Role(item["role"].(string)), strings.Join(parts, "")))
+			role, _ := item["role"].(string)
+			items = append(items, NewMessage(Role(role), strings.Join(parts, "")))
 
 		case "function_call":
+			callID, _ := item["call_id"].(string)
+			name, _ := item["name"].(string)
+			args, _ := item["arguments"].(string)
 			items = append(items, NewFunctionCall("", ItemFunctionCall{
-				CallID:    item["call_id"].(string),
-				Name:      item["name"].(string),
-				Arguments: item["arguments"].(string),
+				CallID:    callID,
+				Name:      name,
+				Arguments: args,
 			}))
 		case "reasoning":
 			if _, ok := item["encrypted_content"]; ok {
-				// ignore it since it can't be used for mutiple providers
+				// ignore it since it can't be used across multiple providers
 				continue
 			}
 
 			items = append(items, NewOtherItem(item))
 		default:
-			// Preserve the raw item as MessageOther (e.g. "reasoning").
+			// Preserve the raw item as ItemTypeOther.
 			delete(item, "id")
 			items = append(items, NewOtherItem(item))
 		}
@@ -200,10 +215,13 @@ func parseResponseOutput(output []outputItem) (items []Item, content string, fun
 	for _, item := range items {
 		switch item.Type {
 		case ItemTypeFunctionCall:
-			v := item.FunctionCall
-			functionCalls = append(functionCalls, v)
+			if item.FunctionCall != nil {
+				functionCalls = append(functionCalls, item.FunctionCall)
+			}
 		case ItemTypeMessage:
-			return items, item.Message.Content, functionCalls
+			if item.Message != nil {
+				content = item.Message.Content
+			}
 		}
 	}
 
@@ -315,6 +333,8 @@ func (o *OpenAI) StreamChat(ctx context.Context, req *ChatRequest, cb StreamCall
 	// Accumulators
 	var (
 		contentBuilder strings.Builder
+		finalLen       int
+		failed         bool
 		fullResp       responsesResponse
 	)
 
@@ -355,7 +375,12 @@ func (o *OpenAI) StreamChat(ctx context.Context, req *ChatRequest, cb StreamCall
 			} else {
 				fullResp = ev.Response
 			}
+			finalLen = contentBuilder.Len()
 			contentBuilder.Reset()
+			if eventType == "response.failed" || fullResp.Error != nil {
+				failed = true
+				continue
+			}
 			if err := cb(StreamDelta{Done: true}); err != nil {
 				return nil, fmt.Errorf("stream callback on done: %w", err)
 			}
@@ -384,13 +409,20 @@ func (o *OpenAI) StreamChat(ctx context.Context, req *ChatRequest, cb StreamCall
 		)
 		return nil, fmt.Errorf("api error [%s]: %s", fullResp.Error.Code, fullResp.Error.Message)
 	}
+	if failed {
+		return nil, fmt.Errorf("stream response failed without error details")
+	}
 
 	outputItems, content, functionCalls := parseResponseOutput(fullResp.Output)
+
+	if finalLen == 0 {
+		finalLen = len(content)
+	}
 
 	slog.Info("llm stream response",
 		"model", body.Model,
 		"duration_ms", time.Since(start).Milliseconds(),
-		"content_len", contentBuilder.Len(),
+		"content_len", finalLen,
 		"tool_calls", len(functionCalls),
 		"usage", fullResp.Usage,
 	)
@@ -424,14 +456,13 @@ func (o *OpenAI) doRequest(ctx context.Context, body *responsesRequest) (*http.R
 		body.Model = o.cfg.Model
 	}
 
-	body.Include = []string{"reasoning.encrypted_content"}
-
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.cfg.BaseURL+"/responses", bytes.NewReader(jsonBody))
+	endpoint := strings.TrimRight(o.cfg.BaseURL, "/") + "/responses"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(jsonBody))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}

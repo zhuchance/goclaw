@@ -31,10 +31,24 @@ func (a *Agent) runLoop(ctx context.Context, opts loopOpts) (*llm.ChatResponse, 
 	chatID := opts.session.ChatID
 
 	for round := 1; round <= a.MaxToolRounds; round++ {
+		items := opts.session.SnapshotHistory()
+		if a.MaxTokens > 0 {
+			estimated := estimateTokens(items)
+			if estimated > compressionThreshold(a.MaxTokens, a.CompressionRatio) {
+				compressed, err := compressHistory(ctx, a.Provider, a.Config.Model, items, a.MaxTokens, a.CompressionRatio)
+				if err != nil {
+					slog.Error("context compression error", "error", err)
+				} else {
+					opts.session.ReplaceHistory(compressed)
+					items = compressed
+				}
+			}
+		}
+
 		req := &llm.ChatRequest{
 			Model:        a.Config.Model,
 			Instructions: opts.prompt,
-			Items:        opts.session.History,
+			Items:        items,
 			Functions:    opts.toolDefs,
 		}
 
@@ -145,19 +159,14 @@ func (a *Agent) HandleMessage(ctx context.Context, msg *channel.IncomingMessage,
 	ctx = tool.WithAgentID(ctx, a.Id)
 	ctx = tool.WithChatID(ctx, chatID)
 	sess := a.GetSession(chatID)
-	if msg.Background {
-		sess.Background = true
-	}
-	if msg.NoArchive {
-		sess.NoArchive = true
-	}
+	sess.SetFlags(msg.Background, msg.NoArchive)
 	defer func() { a.Sessions.Save(sess) }()
 
 	slog.Info("handling message",
 		"agent", a.Id,
 		"chat_id", chatID,
 		"text_len", len(userText),
-		"history_len", len(sess.History),
+		"history_len", len(sess.SnapshotHistory()),
 	)
 
 	// Build system prompt
@@ -176,19 +185,6 @@ func (a *Agent) HandleMessage(ctx context.Context, msg *channel.IncomingMessage,
 	// it has finished and no further rounds are needed.
 	if msg.Background {
 		toolDefs = append(toolDefs, tool.ToLLMDef(tool.SingleEndChatTool))
-	}
-
-	// Compress context if history exceeds token limit
-	if a.MaxTokens > 0 {
-		estimated := estimateTokens(sess.History)
-		if estimated > compressionThreshold(a.MaxTokens, a.CompressionRatio) {
-			compressed, err := compressHistory(ctx, a.Provider, a.Config.Model, sess.History, a.MaxTokens, a.CompressionRatio)
-			if err != nil {
-				slog.Error("context compression error", "error", err)
-			} else {
-				sess.History = compressed
-			}
-		}
 	}
 
 	return a.runLoop(ctx, loopOpts{

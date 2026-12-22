@@ -134,6 +134,9 @@ func parseFrontmatter(content string) (frontmatter, body string, err error) {
 
 	// Find the closing delimiter
 	rest := content[3:]
+	if len(rest) == 0 {
+		return "", "", fmt.Errorf("missing closing frontmatter delimiter")
+	}
 	if rest[0] == '\n' {
 		rest = rest[1:]
 	} else if rest[0] == '\r' && len(rest) > 1 && rest[1] == '\n' {

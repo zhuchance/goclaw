@@ -164,8 +164,23 @@ func (t *Telegram) registerHandlers() {
 	t.b.RegisterHandler(bot.HandlerTypeMessageText, "/new", bot.MatchTypeExact, t.handleNew)
 }
 
+// isAllowed reports whether sender is permitted to interact with the bot.
+func (t *Telegram) isAllowed(sender *models.User) bool {
+	if sender == nil {
+		return false
+	}
+	if len(t.allowedUsers) > 0 && !t.allowedUsers[sender.ID] {
+		slog.Warn("unauthorized user", "user_id", sender.ID, "username", sender.Username)
+		return false
+	}
+	return true
+}
+
 // handleClear clears the current session history for the chat.
 func (t *Telegram) handleClear(ctx context.Context, _ *bot.Bot, update *models.Update) {
+	if update.Message == nil || !t.isAllowed(update.Message.From) {
+		return
+	}
 	numChatID := update.Message.Chat.ID
 	chatID := fmt.Sprintf("%d", numChatID)
 	ag := t.router.Resolve(chatID)
@@ -180,6 +195,9 @@ func (t *Telegram) handleClear(ctx context.Context, _ *bot.Bot, update *models.U
 
 // handleNew archives the current session and starts a fresh one.
 func (t *Telegram) handleNew(ctx context.Context, _ *bot.Bot, update *models.Update) {
+	if update.Message == nil || !t.isAllowed(update.Message.From) {
+		return
+	}
 	numChatID := update.Message.Chat.ID
 	chatID := fmt.Sprintf("%d", numChatID)
 	ag := t.router.Resolve(chatID)
@@ -207,17 +225,11 @@ func (t *Telegram) handleUpdate(ctx context.Context, _ *bot.Bot, update *models.
 // handleMessage processes an incoming text message.
 func (t *Telegram) handleMessage(ctx context.Context, update *models.Update) {
 	msg := update.Message
-	if msg.From == nil {
+	if !t.isAllowed(msg.From) {
 		return
 	}
 
 	sender := msg.From
-
-	// Check allowed users (if configured)
-	if len(t.allowedUsers) > 0 && !t.allowedUsers[sender.ID] {
-		slog.Warn("unauthorized user", "user_id", sender.ID, "username", sender.Username)
-		return
-	}
 
 	chatID := msg.Chat.ID
 	slog.Info("received message",
@@ -368,31 +380,47 @@ func (t *Telegram) keepTyping(ctx context.Context, chatID int64) context.CancelF
 }
 
 // splitMessage splits text into chunks that fit within Telegram's message
-// length limit, breaking at line boundaries.
+// length limit, breaking at line boundaries when possible and splitting
+// single overly long lines at rune boundaries.
 func splitMessage(text string) []string {
 	const maxLen = maxMessageLength
-	if len(text) <= maxLen {
+	if len([]rune(text)) <= maxLen {
 		return []string{text}
 	}
 
 	lines := strings.Split(text, "\n")
 	var chunks []string
 	var chunk strings.Builder
+	chunkRunes := 0
 
 	for _, line := range lines {
-		if chunk.Len()+len(line)+1 > maxLen {
-			if chunk.Len() > 0 {
+		lineRunes := []rune(line)
+		if chunkRunes > 0 && chunkRunes+len(lineRunes)+1 > maxLen {
+			chunks = append(chunks, chunk.String())
+			chunk.Reset()
+			chunkRunes = 0
+		}
+
+		// Split a single line longer than maxLen across chunks.
+		for len(lineRunes) > maxLen {
+			if chunkRunes > 0 {
 				chunks = append(chunks, chunk.String())
 				chunk.Reset()
+				chunkRunes = 0
 			}
+			chunks = append(chunks, string(lineRunes[:maxLen]))
+			lineRunes = lineRunes[maxLen:]
 		}
-		if chunk.Len() > 0 {
-			chunk.WriteString("\n")
+
+		if chunkRunes > 0 {
+			chunk.WriteByte('\n')
+			chunkRunes++
 		}
-		chunk.WriteString(line)
+		chunk.WriteString(string(lineRunes))
+		chunkRunes += len(lineRunes)
 	}
 
-	if chunk.Len() > 0 {
+	if chunkRunes > 0 {
 		chunks = append(chunks, chunk.String())
 	}
 

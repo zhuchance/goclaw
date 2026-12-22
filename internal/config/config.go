@@ -18,7 +18,7 @@ type Config struct {
 	Features           FeaturesConfig
 	MaxToolRounds      int           // max LLM-tool loop iterations per message (default 20)
 	CompressionRatio   float64       // compression threshold as ratio of maxTokens (default 0.8)
-	SessionIdleTimeout time.Duration // auto-archive sessions after this idle duration (default 30m)
+	SessionIdleTimeout time.Duration // auto-archive sessions after this idle duration (default 1h)
 }
 
 type LLMConfig struct {

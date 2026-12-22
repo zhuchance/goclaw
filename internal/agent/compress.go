@@ -8,9 +8,22 @@ import (
 	"cyclaw/internal/llm"
 )
 
+// estimateTextTokens estimates token count for text. ASCII characters use
+// ~4 chars/token, while non-ASCII (e.g. CJK) runes typically map to ~1-2 tokens each.
+func estimateTextTokens(s string) int {
+	ascii := 0
+	nonASCII := 0
+	for _, r := range s {
+		if r < 128 {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return ascii/4 + (nonASCII*3+1)/2
+}
+
 // estimateTokens provides a rough token count for a list of items.
-// It uses ~4 characters per token as a heuristic, which is reasonable
-// for English text with GPT-style tokenizers.
 // Each item also adds a small overhead for role/formatting (~4 tokens).
 func estimateTokens(items []llm.Item) int {
 	total := 0
@@ -21,11 +34,17 @@ func estimateTokens(items []llm.Item) int {
 
 		switch it.Type {
 		case llm.ItemTypeMessage:
-			total += len(it.Message.Content) / 4
+			if it.Message != nil {
+				total += estimateTextTokens(it.Message.Content)
+			}
 		case llm.ItemTypeFunctionCall:
-			total += len(it.FunctionCall.Name)/4 + len(it.FunctionCall.Arguments)/4 + 16
+			if it.FunctionCall != nil {
+				total += estimateTextTokens(it.FunctionCall.Name) + estimateTextTokens(it.FunctionCall.Arguments) + 16
+			}
 		case llm.ItemTypeFunctionCallOutput:
-			total += len(it.FunctionCallOutput.Output) / 4
+			if it.FunctionCallOutput != nil {
+				total += estimateTextTokens(it.FunctionCallOutput.Output)
+			}
 		case llm.ItemTypeOther:
 			// Opaque items (e.g. reasoning) — rough estimate based on type.
 			// Encrypted content is variable-length but we have no text to measure.
@@ -124,21 +143,18 @@ func compressHistory(ctx context.Context, provider llm.Provider, model string, h
 }
 
 // adjustSplitPoint ensures we don't split in the middle of a tool call sequence.
-// It moves the split point forward (keeping more items) to avoid orphaning
-// tool result items from their corresponding assistant tool-call item.
+// It moves the split point forward (compressing more items) so an assistant
+// tool-call item and its corresponding tool result items stay together in the
+// compressed prefix instead of leaving orphaned tool results in the kept suffix.
 func adjustSplitPoint(history []llm.Item, splitIdx int) int {
 	if splitIdx >= len(history) {
 		return splitIdx
 	}
 
-	// Move forward past any tool result items at the split point.
+	// Move forward past any tool call or result items at the split point.
 	for splitIdx < len(history) && (history[splitIdx].Type == llm.ItemTypeFunctionCallOutput || history[splitIdx].Type == llm.ItemTypeFunctionCall) {
 		splitIdx++
 	}
-
-	// Also check: if the item just before splitIdx is an assistant message
-	// with tool calls, include it in the compress set (it's already there since
-	// splitIdx is exclusive for toCompress, so this is fine).
 
 	return splitIdx
 }

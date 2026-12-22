@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // Manager handles reading and writing of memory files.
 type Manager struct {
+	mu  sync.Mutex
 	dir string
 }
 
@@ -18,6 +20,13 @@ func NewManager(dir string) *Manager {
 
 // Read reads a memory file by name (e.g. "MEMORY.md" or "20260314.md").
 func (m *Manager) Read(name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.readLocked(name)
+}
+
+func (m *Manager) readLocked(name string) (string, error) {
 	path := filepath.Join(m.dir, name)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -31,6 +40,13 @@ func (m *Manager) Read(name string) (string, error) {
 
 // Write writes content to a memory file.
 func (m *Manager) Write(name, content string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.writeLocked(name, content)
+}
+
+func (m *Manager) writeLocked(name, content string) error {
 	path := filepath.Join(m.dir, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create memory dir: %w", err)
@@ -41,9 +57,12 @@ func (m *Manager) Write(name, content string) error {
 	return nil
 }
 
-// Append appends content to a memory file.
+// Append appends content to a memory file atomically within the process.
 func (m *Manager) Append(name, content string) error {
-	existing, err := m.Read(name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, err := m.readLocked(name)
 	if err != nil {
 		return err
 	}
@@ -54,5 +73,5 @@ func (m *Manager) Append(name, content string) error {
 	}
 	newContent += content
 
-	return m.Write(name, newContent)
+	return m.writeLocked(name, newContent)
 }

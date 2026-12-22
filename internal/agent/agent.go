@@ -62,7 +62,7 @@ func (a *Agent) GetSession(chatID string) *session.Session {
 // ClearSession resets the session history for a given chat ID.
 func (a *Agent) ClearSession(chatID string) {
 	s := a.Sessions.Get(chatID)
-	s.History = nil
+	s.ClearHistory()
 	a.Sessions.Save(s)
 	slog.Info("session cleared", "agent", a.Id, "chat_id", chatID)
 }
